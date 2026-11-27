@@ -1,10 +1,10 @@
-// 墨韵江湖 — 应用主入口、交互控制、键盘快捷键与主题同步
+// 墨韵江湖 — 应用主入口（局部 DOM 刷新 + 60fps 2D 世界与战斗舞台驱动）
 
-import { LOCATIONS } from "./data/world.js";
 import { ARENA_TIERS } from "./data/npcs.js";
 import { ORIGINS, RANDOM_NAMES } from "./data/events.js";
 import {
   createInitialState,
+  computeDerived,
   loadAuto,
   saveAuto,
   saveToSlot,
@@ -34,7 +34,20 @@ import {
   claimKillBounty,
   abandonBounty,
 } from "./engine/actions.js";
-import { renderApp } from "./ui/render.js";
+import {
+  renderTitleScreenHTML,
+  renderGameShellHTML,
+  renderTopBarHTML,
+  renderWorldHeadHTML,
+  renderLocationHTML,
+  renderSideColumnHTML,
+  renderMobileNavHTML,
+  renderCombatShellHTML,
+  renderCombatDynamicHTML,
+  renderModalHTML,
+} from "./ui/render.js";
+import { WorldCanvasController } from "./ui/world_canvas.js";
+import { CombatStageController } from "./ui/combat_canvas.js";
 
 const THEME_STORAGE_KEY = "play-hub-theme";
 const rootEl = document.documentElement;
@@ -58,7 +71,6 @@ function toggleTheme() {
 }
 
 function randomDraftAttrs(origin) {
-  // 在出身基准上做轻微随机波动，保证总和为 70
   const base = { ...origin.stats };
   const keys = ["str", "agi", "con", "int"];
   for (let i = 0; i < 4; i++) {
@@ -76,6 +88,8 @@ const initialAuto = loadAuto();
 
 const ui = {
   state: null,
+  shellMounted: false,
+  combatMounted: false,
   hasAutoSave: Boolean(initialAuto),
   isDark: getIsDark(),
   activeTab: "character",
@@ -91,14 +105,57 @@ const ui = {
   },
 };
 
+const combatStage = new CombatStageController();
+
+const worldCtrl = new WorldCanvasController({
+  getState: () => ui.state,
+  getIsDark: () => ui.isDark,
+  isBlocked: () => Boolean(ui.modal || (ui.combat && ui.combat.active)),
+  onEnterZone: (zoneId) => {
+    if (!ui.state || ui.state.location === zoneId) return;
+    ui.state.location = zoneId;
+    ui.state.visited[zoneId] = true;
+    persist();
+    render();
+  },
+  onSelectNpc: (npcId) => {
+    if (!ui.state) return;
+    ui.modal = { type: "npc", npcId };
+    render();
+  },
+  onPortal: (targetNode) => {
+    if (!ui.state) return;
+    const res = moveToLocation(ui.state, targetNode);
+    if (res.ok) {
+      worldCtrl.syncToLocation(ui.state.location, true);
+      if (res.randomEvent) ui.modal = { type: "event", event: res.randomEvent };
+      persist();
+      render();
+    }
+  },
+});
+
 function showToast(msg) {
   if (!msg) return;
   ui.toast = msg;
   if (ui.toastTimer) clearTimeout(ui.toastTimer);
   ui.toastTimer = setTimeout(() => {
     ui.toast = "";
-    render();
+    renderToastOnly();
   }, 2600);
+}
+
+function renderToastOnly() {
+  const tRoot = document.getElementById("toast-root");
+  if (tRoot) {
+    tRoot.innerHTML = ui.toast ? `<div class="toast is-visible" role="status">${escapeHtml(ui.toast)}</div>` : "";
+  } else if (!ui.state) {
+    render();
+  }
+}
+
+function escapeHtml(str) {
+  return String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 function persist() {
@@ -108,25 +165,93 @@ function persist() {
   }
 }
 
+function bindTouchDpad() {
+  const pad = appEl.querySelector(".touch-dpad");
+  if (!pad || pad.dataset.bound) return;
+  pad.dataset.bound = "1";
+
+  const stop = () => worldCtrl.setDpad(0, 0);
+  pad.addEventListener("pointerdown", (ev) => {
+    const btn = ev.target.closest("[data-dpad]");
+    if (!btn) return;
+    ev.preventDefault();
+    const [dx, dy] = btn.dataset.dpad.split(",").map(Number);
+    worldCtrl.setDpad(dx, dy);
+  });
+  pad.addEventListener("pointerup", stop);
+  pad.addEventListener("pointercancel", stop);
+  pad.addEventListener("pointerleave", stop);
+}
+
 function render() {
-  appEl.innerHTML = renderApp(ui);
-  // 保持捏人输入框绑定
-  const nameInput = document.getElementById("hero-name-input");
-  if (nameInput) {
-    nameInput.addEventListener("input", (e) => {
-      ui.draft.name = e.target.value;
-    });
+  if (!ui.state) {
+    worldCtrl.unmount();
+    combatStage.unmount();
+    ui.shellMounted = false;
+    ui.combatMounted = false;
+    appEl.innerHTML = renderTitleScreenHTML(ui);
+    const nameInput = document.getElementById("hero-name-input");
+    if (nameInput) {
+      nameInput.addEventListener("input", (e) => {
+        ui.draft.name = e.target.value;
+      });
+    }
+    return;
   }
+
+  if (!ui.shellMounted) {
+    appEl.innerHTML = renderGameShellHTML();
+    ui.shellMounted = true;
+    const worldCanvas = document.getElementById("world-stage-canvas");
+    worldCtrl.syncToLocation(ui.state.location, true);
+    worldCtrl.mount(worldCanvas);
+    bindTouchDpad();
+  } else {
+    worldCtrl.syncToLocation(ui.state.location, false);
+  }
+
+  const d = computeDerived(ui.state);
+
+  const wsRoot = document.getElementById("workspace-root");
+  if (wsRoot) {
+    wsRoot.className = `workspace mobile-view-${ui.mobileView}`;
+  }
+
+  document.getElementById("topbar-root").innerHTML = renderTopBarHTML(ui.state, d, ui.isDark);
+  document.getElementById("world-head-root").innerHTML = renderWorldHeadHTML(ui.state);
+  document.getElementById("location-root").innerHTML = renderLocationHTML(ui.state, d);
+  document.getElementById("side-root").innerHTML = renderSideColumnHTML(ui.state, d, ui.activeTab);
+  document.getElementById("mobile-nav-root").innerHTML = renderMobileNavHTML(ui.mobileView);
+
+  // 稳定挂载/刷新战斗弹窗（不破坏战斗舞台 Canvas）
+  const combatRoot = document.getElementById("combat-root");
+  if (ui.combat && ui.combat.active) {
+    if (!ui.combatMounted) {
+      combatRoot.innerHTML = renderCombatShellHTML();
+      ui.combatMounted = true;
+      const cCanvas = document.getElementById("combat-stage-canvas");
+      combatStage.lastLogCount = 0;
+      combatStage.mount(cCanvas, () => ({ state: ui.state, combat: ui.combat, isDark: ui.isDark }));
+    }
+    const { headHtml, bodyHtml } = renderCombatDynamicHTML(ui.state, ui.combat);
+    document.getElementById("combat-head-root").innerHTML = headHtml;
+    document.getElementById("combat-body-root").innerHTML = bodyHtml;
+  } else if (ui.combatMounted) {
+    combatStage.unmount();
+    combatRoot.innerHTML = "";
+    ui.combatMounted = false;
+  }
+
+  document.getElementById("modal-root").innerHTML = renderModalHTML(ui.state, d, ui.modal);
+  renderToastOnly();
 }
 
 function handleAction(action, el) {
-  // 全局动作
   if (action === "toggle-theme") {
     toggleTheme();
     return;
   }
 
-  // 标题界面动作
   if (!ui.state) {
     if (action === "continue-auto") {
       const loaded = loadAuto();
@@ -165,7 +290,7 @@ function handleAction(action, el) {
         attrs: ui.draft.attrs,
       });
       persist();
-      showToast(`踏入平安镇，一段江湖传奇就此展开！`);
+      showToast("踏入平安镇！点击地面、NPC 或按 WASD 自由漫步江湖。");
       render();
       return;
     }
@@ -185,7 +310,6 @@ function handleAction(action, el) {
 
   const s = ui.state;
 
-  // 导航与弹窗开关
   if (action === "tab") {
     ui.activeTab = el.dataset.tab;
     ui.mobileView = "panel";
@@ -215,20 +339,31 @@ function handleAction(action, el) {
     return;
   }
 
-  // 地图移动
-  if (action === "move") {
-    const res = moveToLocation(s, el.dataset.target);
+  // 舆图快传或跨区域切换
+  if (action === "move" || action === "portal-jump") {
+    const targetId = el.dataset.target;
+    if (action === "portal-jump") {
+      s.location = targetId;
+      s.visited[targetId] = true;
+      worldCtrl.syncToLocation(targetId, true);
+      ui.modal = null;
+      showToast(targetId === "south_road" ? "踏出平安南门，步入九州江湖！" : "回到平安镇。");
+      persist();
+      render();
+      return;
+    }
+    const res = moveToLocation(s, targetId);
     if (!res.ok) {
       showToast(res.msg);
-    } else if (res.randomEvent) {
-      ui.modal = { type: "event", event: res.randomEvent };
+    } else {
+      worldCtrl.syncToLocation(s.location, true);
+      ui.modal = res.randomEvent ? { type: "event", event: res.randomEvent } : null;
     }
     persist();
     render();
     return;
   }
 
-  // 地点场景动作
   if (action === "loc-action") {
     const id = el.dataset.id;
     if (id === "bounty_board") {
@@ -242,6 +377,9 @@ function handleAction(action, el) {
       return;
     }
     const res = performLocationAction(s, id);
+    if (id === "travel_region" && res.ok) {
+      worldCtrl.syncToLocation(s.location, true);
+    }
     if (res.randomEvent) {
       ui.modal = { type: "event", event: res.randomEvent };
     } else if (res.msg) {
@@ -252,10 +390,14 @@ function handleAction(action, el) {
     return;
   }
 
-  // NPC 交互
   if (action === "npc-talk") {
-    const res = talkToNpc(s, el.dataset.npc);
-    if (res.msg) showToast(res.msg);
+    const npcId = el.dataset.npc;
+    const res = talkToNpc(s, npcId);
+    if (ui.modal?.type === "npc" && ui.modal.npcId === npcId) {
+      ui.modal = { ...ui.modal, reply: res.msg };
+    } else if (res.msg) {
+      showToast(res.msg);
+    }
     persist();
     render();
     return;
@@ -285,7 +427,6 @@ function handleAction(action, el) {
     return;
   }
 
-  // 战斗系统
   if (action === "start-combat") {
     ui.modal = null;
     ui.combat = createCombatSession(s, { npcId: el.dataset.npc });
@@ -320,7 +461,11 @@ function handleAction(action, el) {
   }
   if (action === "close-combat") {
     const justBeatBoss = ui.combat?.npcId === "boss_ye_wuhen" && ui.combat?.outcome === "win" && !s.flags.ending_seen;
+    const lostBattle = ui.combat?.outcome === "lose" && (ui.combat?.mode === "battle" || ui.combat?.mode === "boss");
     ui.combat = null;
+    if (lostBattle) {
+      worldCtrl.syncToLocation(s.location, true);
+    }
     if (justBeatBoss) {
       s.flags.ending_seen = true;
       ui.modal = { type: "ending" };
@@ -330,7 +475,6 @@ function handleAction(action, el) {
     return;
   }
 
-  // 商店、请教、武学与物品
   if (action === "buy-item") {
     const res = buyItem(s, el.dataset.shop, el.dataset.item);
     showToast(res.msg);
@@ -379,7 +523,6 @@ function handleAction(action, el) {
     return;
   }
 
-  // 悬赏与奇遇
   if (action === "accept-bounty") {
     const res = acceptBounty(s, el.dataset.bounty);
     showToast(res.msg);
@@ -418,7 +561,6 @@ function handleAction(action, el) {
     return;
   }
 
-  // 存档管理
   if (action === "save-slot") {
     const slotNum = Number(el.dataset.slot);
     const existing = listSlots().find((x) => x.slot === slotNum)?.meta;
@@ -441,6 +583,7 @@ function handleAction(action, el) {
     ui.state = target.state;
     ui.modal = null;
     ui.combat = null;
+    worldCtrl.syncToLocation(ui.state.location, true);
     persist();
     showToast(`已读取档位 ${slotNum}。`);
     render();
@@ -452,6 +595,7 @@ function handleAction(action, el) {
     if (!window.confirm(`确认恢复「读档前自动备份」（${b.meta.name}）？`)) return;
     ui.state = b.state;
     ui.modal = null;
+    worldCtrl.syncToLocation(ui.state.location, true);
     persist();
     showToast("已恢复至读档前备份。");
     render();
@@ -500,6 +644,7 @@ function handleAction(action, el) {
     savePreLoadBackup(s);
     ui.state = res.state;
     ui.modal = null;
+    worldCtrl.syncToLocation(ui.state.location, true);
     persist();
     showToast(`成功导入存档「${res.state.name}」！`);
     render();
@@ -515,7 +660,6 @@ function handleAction(action, el) {
   }
 }
 
-// 统一事件委托
 appEl.addEventListener("click", (ev) => {
   const target = ev.target.closest("[data-action]");
   if (!target) return;
@@ -534,7 +678,7 @@ appEl.addEventListener("keydown", (ev) => {
   }
 });
 
-// 全局快捷键（方向键 / WASD 移动，战斗 1~4，S 存档，Esc 关闭弹窗）
+// 战斗与弹窗快捷键（移动由 WorldCanvasController 60fps 持续处理）
 document.addEventListener("keydown", (ev) => {
   if (ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA")) return;
   if (!ui.state) return;
@@ -563,39 +707,9 @@ document.addEventListener("keydown", (ev) => {
     return;
   }
 
-  if (ui.modal) return;
-
-  const dirKeyMap = {
-    ArrowUp: "north",
-    w: "north",
-    W: "north",
-    ArrowDown: "south",
-    s: "south",
-    ArrowLeft: "west",
-    a: "west",
-    A: "west",
-    ArrowRight: "east",
-    d: "east",
-    D: "east",
-  };
-
-  if (ev.key === "S" && ev.shiftKey) {
+  if (ev.key === "S" && ev.shiftKey && !ui.modal) {
     ui.modal = { type: "save" };
     render();
-    return;
-  }
-
-  const dir = dirKeyMap[ev.key];
-  if (dir) {
-    const curLoc = LOCATIONS[ui.state.location];
-    const nextId = curLoc?.exits?.[dir];
-    if (nextId) {
-      ev.preventDefault();
-      const res = moveToLocation(ui.state, nextId);
-      if (res.randomEvent) ui.modal = { type: "event", event: res.randomEvent };
-      persist();
-      render();
-    }
   }
 });
 

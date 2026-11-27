@@ -1,6 +1,6 @@
-// 墨韵江湖 — 全部主界面与弹窗渲染器
+// 墨韵江湖 — 全部 UI 局部渲染器（保留 2D 世界与战斗 Canvas 稳定不闪烁）
 
-import { LOCATIONS, SECTS } from "../data/world.js";
+import { REGIONS, LOCATIONS } from "../data/world.js";
 import { SKILLS } from "../data/skills.js";
 import { ITEMS, SHOPS } from "../data/items.js";
 import { NPCS, ARENA_TIERS } from "../data/npcs.js";
@@ -36,52 +36,58 @@ const WEAPON_TYPE_LABEL = {
   hidden: "暗器",
 };
 
-export function renderApp(uiState) {
-  const { state, activeTab, mobileView, modal, combat, toast } = uiState;
-
-  if (!state) {
-    return renderTitleScreen(uiState);
-  }
-
-  const d = computeDerived(state);
-  const loc = d.locationInfo;
-
+export function renderGameShellHTML() {
   return `
     <div class="app-shell">
-      ${renderTopBar(state, d, uiState.isDark)}
-      <div class="workspace mobile-view-${mobileView}">
+      <div id="topbar-root"></div>
+      <div id="workspace-root" class="workspace mobile-view-explore">
         <section class="col-main">
-          ${renderMapHTML(state)}
-          ${renderLocationPanel(state, loc, d)}
-        </section>
-        <aside class="col-side">
-          <div class="side-tabs card">
-            <nav class="tab-bar" role="tablist">
-              <button type="button" class="tab-btn ${activeTab === "character" ? "is-active" : ""}" data-action="tab" data-tab="character">人物</button>
-              <button type="button" class="tab-btn ${activeTab === "skills" ? "is-active" : ""}" data-action="tab" data-tab="skills">武学</button>
-              <button type="button" class="tab-btn ${activeTab === "bag" ? "is-active" : ""}" data-action="tab" data-tab="bag">行囊</button>
-              <button type="button" class="tab-btn ${activeTab === "quests" ? "is-active" : ""}" data-action="tab" data-tab="quests">江湖</button>
-            </nav>
-            <div class="tab-content">
-              ${renderSideTab(state, d, activeTab)}
+          <div class="world-card card">
+            <div id="world-head-root" class="card-head world-head"></div>
+            <div class="world-canvas-wrap">
+              <canvas id="world-stage-canvas" class="world-canvas" aria-label="墨韵江湖 2D 可行走世界地图"></canvas>
+              <div class="touch-dpad" aria-label="方向移动">
+                <button type="button" class="dpad-btn dpad-up" data-dpad="0,-1" aria-label="向上走">↑</button>
+                <button type="button" class="dpad-btn dpad-left" data-dpad="-1,0" aria-label="向左走">←</button>
+                <button type="button" class="dpad-btn dpad-right" data-dpad="1,0" aria-label="向右走">→</button>
+                <button type="button" class="dpad-btn dpad-down" data-dpad="0,1" aria-label="向下走">↓</button>
+              </div>
+            </div>
+            <div class="world-foot">
+              <span class="muted small-text">点击地面或人物自由行走 · WASD / 方向键漫步 · Space 与身旁人物互动</span>
             </div>
           </div>
-          ${renderLogPanel(state)}
-        </aside>
+          <div id="location-root"></div>
+        </section>
+        <aside id="side-root" class="col-side"></aside>
       </div>
-      <nav class="mobile-bottom-nav" aria-label="移动端主导航">
-        <button type="button" class="mob-nav-btn ${mobileView === "explore" ? "is-active" : ""}" data-action="mobile-view" data-view="explore">舆图与地点</button>
-        <button type="button" class="mob-nav-btn ${mobileView === "panel" ? "is-active" : ""}" data-action="mobile-view" data-view="panel">人物 · 武学</button>
-        <button type="button" class="mob-nav-btn ${mobileView === "log" ? "is-active" : ""}" data-action="mobile-view" data-view="log">见闻录</button>
-      </nav>
-      ${combat && combat.active ? renderCombatModal(state, combat) : ""}
-      ${modal ? renderModal(state, d, modal) : ""}
-      ${toast ? `<div class="toast is-visible" role="status">${esc(toast)}</div>` : ""}
+      <div id="mobile-nav-root"></div>
+      <div id="combat-root"></div>
+      <div id="modal-root"></div>
+      <div id="toast-root"></div>
     </div>
   `;
 }
 
-function renderTopBar(state, d, isDark) {
+export function renderWorldHeadHTML(state) {
+  const loc = LOCATIONS[state.location] || LOCATIONS.square;
+  const region = REGIONS[loc.region];
+  const portalTarget = loc.region === "town" ? "south_road" : "south_gate";
+  const portalLabel = loc.region === "town" ? "出镇闯九州 →" : "← 返回平安镇";
+  return `
+    <div class="world-head-left">
+      <span class="badge badge-region">${esc(region.name)}</span>
+      <strong class="world-loc-now">${esc(loc.name)}</strong>
+      <span class="muted small-text hide-sm">${esc(region.subtitle)}</span>
+    </div>
+    <div class="world-head-right">
+      <button type="button" class="btn btn-soft btn-xs" data-action="open-modal" data-modal="minimap">舆图快传</button>
+      <button type="button" class="btn btn-accent btn-xs" data-action="portal-jump" data-target="${portalTarget}">${portalLabel}</button>
+    </div>
+  `;
+}
+
+export function renderTopBarHTML(state, d, isDark) {
   return `
     <header class="topbar">
       <div class="topbar-left">
@@ -127,7 +133,43 @@ function renderTopBar(state, d, isDark) {
   `;
 }
 
-function renderLocationPanel(state, loc, d) {
+export function renderNpcButtonsHTML(state, npcId) {
+  const npc = NPCS[npcId];
+  if (!npc) return "";
+  const btns = [];
+  btns.push(`<button type="button" class="btn btn-ghost btn-xs" data-action="npc-talk" data-npc="${npcId}">交谈</button>`);
+
+  if (npc.role === "shop") {
+    btns.push(`<button type="button" class="btn btn-soft btn-xs" data-action="open-shop" data-npc="${npcId}">交易</button>`);
+  }
+  if (npc.role === "teacher") {
+    btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="open-teach" data-npc="${npcId}">请教</button>`);
+  }
+  if (npc.role === "master") {
+    if (state.sect === "none") {
+      btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="join-sect" data-sect="${npc.sectId}">拜师</button>`);
+    }
+    if (state.sect === npc.sectId) {
+      btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="open-teach" data-npc="${npcId}">请教武学</button>`);
+    }
+  }
+  if (npc.specialAction === "hermit_wine" && !state.flags.hermit_gifted) {
+    btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="hermit-wine">敬十年女儿红</button>`);
+  }
+  if (npc.combat) {
+    let fightLabel = npc.combat.mode === "spar" ? "切磋" : npc.combat.mode === "boss" ? "终极决战" : "迎战";
+    const lockedBoss = npc.id === "boss_ye_wuhen" && !state.inventory.xuanming_seal && !state.flags.boss_defeated;
+    btns.push(
+      `<button type="button" class="btn ${npc.combat.mode === "spar" ? "btn-soft" : "btn-danger"} btn-xs" data-action="start-combat" data-npc="${npcId}" ${
+        lockedBoss ? 'disabled title="需先击败玄冥左右使夺取「玄冥铁令」"' : ""
+      }>${lockedBoss ? "需玄冥铁令" : fightLabel}</button>`
+    );
+  }
+  return btns.join("");
+}
+
+export function renderLocationHTML(state, d) {
+  const loc = d.locationInfo;
   const mainStepObj = MAIN_QUEST_STEPS[Math.min(state.mainStep, MAIN_QUEST_STEPS.length - 1)];
 
   const actionBtns = (loc.actions || [])
@@ -137,7 +179,7 @@ function renderLocationPanel(state, loc, d) {
         extraClass = "btn-accent";
       }
       return `
-        <button type="button" class="btn ${extraClass} action-btn" data-action="loc-action" data-id="${act.id}" title="${esc(act.desc)}">
+        <button type="button" class="btn ${extraClass} btn-sm action-btn" data-action="loc-action" data-id="${act.id}" title="${esc(act.desc)}">
           <span>${esc(act.label)}</span>
         </button>
       `;
@@ -148,36 +190,6 @@ function renderLocationPanel(state, loc, d) {
     .map((npcId) => {
       const npc = NPCS[npcId];
       if (!npc) return "";
-      const btns = [];
-      btns.push(`<button type="button" class="btn btn-ghost btn-xs" data-action="npc-talk" data-npc="${npcId}">交谈</button>`);
-
-      if (npc.role === "shop") {
-        btns.push(`<button type="button" class="btn btn-soft btn-xs" data-action="open-shop" data-npc="${npcId}">交易</button>`);
-      }
-      if (npc.role === "teacher") {
-        btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="open-teach" data-npc="${npcId}">请教</button>`);
-      }
-      if (npc.role === "master") {
-        if (state.sect === "none") {
-          btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="join-sect" data-sect="${npc.sectId}">拜师</button>`);
-        }
-        if (state.sect === npc.sectId) {
-          btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="open-teach" data-npc="${npcId}">请教武学</button>`);
-        }
-      }
-      if (npc.specialAction === "hermit_wine" && !state.flags.hermit_gifted) {
-        btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="hermit-wine">敬十年女儿红</button>`);
-      }
-      if (npc.combat) {
-        let fightLabel = npc.combat.mode === "spar" ? "切磋" : npc.combat.mode === "boss" ? "终极决战" : "迎战";
-        const lockedBoss = npc.id === "boss_ye_wuhen" && !state.inventory.xuanming_seal && !state.flags.boss_defeated;
-        btns.push(
-          `<button type="button" class="btn ${npc.combat.mode === "spar" ? "btn-soft" : "btn-danger"} btn-xs" data-action="start-combat" data-npc="${npcId}" ${
-            lockedBoss ? 'disabled title="需先击败玄冥左右使夺取「玄冥铁令」"' : ""
-          }>${lockedBoss ? "需玄冥铁令" : fightLabel}</button>`
-        );
-      }
-
       return `
         <div class="npc-card">
           <div class="npc-head">
@@ -188,7 +200,7 @@ function renderLocationPanel(state, loc, d) {
             ${npc.combat ? `<span class="muted small-text">气血 ${npc.combat.hp}</span>` : ""}
           </div>
           <p class="npc-desc">${esc(npc.desc)}</p>
-          <div class="npc-actions">${btns.join("")}</div>
+          <div class="npc-actions">${renderNpcButtonsHTML(state, npcId)}</div>
         </div>
       `;
     })
@@ -212,10 +224,37 @@ function renderLocationPanel(state, loc, d) {
       ${actionBtns ? `<div class="loc-actions-row">${actionBtns}</div>` : ""}
 
       <div class="npc-section">
-        <h3 class="section-sub">在场人物</h3>
+        <h3 class="section-sub">此地人物（也可在上方地图直接点击小人）</h3>
         <div class="npc-grid">${npcCards || '<p class="muted">此处寂静无人。</p>'}</div>
       </div>
     </div>
+  `;
+}
+
+export function renderSideColumnHTML(state, d, activeTab) {
+  return `
+    <div class="side-tabs card">
+      <nav class="tab-bar" role="tablist">
+        <button type="button" class="tab-btn ${activeTab === "character" ? "is-active" : ""}" data-action="tab" data-tab="character">人物</button>
+        <button type="button" class="tab-btn ${activeTab === "skills" ? "is-active" : ""}" data-action="tab" data-tab="skills">武学</button>
+        <button type="button" class="tab-btn ${activeTab === "bag" ? "is-active" : ""}" data-action="tab" data-tab="bag">行囊</button>
+        <button type="button" class="tab-btn ${activeTab === "quests" ? "is-active" : ""}" data-action="tab" data-tab="quests">江湖</button>
+      </nav>
+      <div class="tab-content">
+        ${renderSideTab(state, d, activeTab)}
+      </div>
+    </div>
+    ${renderLogPanel(state)}
+  `;
+}
+
+export function renderMobileNavHTML(mobileView) {
+  return `
+    <nav class="mobile-bottom-nav" aria-label="移动端主导航">
+      <button type="button" class="mob-nav-btn ${mobileView === "explore" ? "is-active" : ""}" data-action="mobile-view" data-view="explore">江湖地图</button>
+      <button type="button" class="mob-nav-btn ${mobileView === "panel" ? "is-active" : ""}" data-action="mobile-view" data-view="panel">人物 · 武学</button>
+      <button type="button" class="mob-nav-btn ${mobileView === "log" ? "is-active" : ""}" data-action="mobile-view" data-view="log">见闻录</button>
+    </nav>
   `;
 }
 
@@ -375,7 +414,6 @@ function renderSideTab(state, d, activeTab) {
     return `<div class="panel-stack">${rows}</div>`;
   }
 
-  // quests & achievements
   const stepObj = MAIN_QUEST_STEPS[Math.min(state.mainStep, MAIN_QUEST_STEPS.length - 1)];
   const b = state.activeBounty;
   const achUnlocked = Object.keys(state.achievements).length;
@@ -460,7 +498,22 @@ function renderLogPanel(state) {
   `;
 }
 
-function renderCombatModal(state, combat) {
+// 战斗弹窗外壳（含稳定 Canvas）与动态部分拆分
+export function renderCombatShellHTML() {
+  return `
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="武林交锋">
+      <div class="modal-box combat-modal">
+        <div id="combat-head-root" class="modal-head"></div>
+        <div class="combat-stage-wrap">
+          <canvas id="combat-stage-canvas" class="combat-canvas" aria-label="实时武侠对决动画"></canvas>
+        </div>
+        <div id="combat-body-root"></div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderCombatDynamicHTML(state, combat) {
   const p = combat.player;
   const e = combat.enemy;
   const sp = p.atkSkill.special;
@@ -478,125 +531,136 @@ function renderCombatModal(state, combat) {
     return out.join("");
   };
 
-  return `
-    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="武林交锋">
-      <div class="modal-box combat-modal">
-        <div class="modal-head">
-          <div>
-            <span class="badge ${combat.mode === "spar" || combat.mode === "arena" ? "badge-accent" : "badge-danger"}">
-              ${combat.mode === "spar" ? "点到为止 · 切磋" : combat.mode === "arena" ? "华岳论剑" : combat.mode === "boss" ? "终极决战" : "江湖死斗"}
-            </span>
-            <strong class="ml-sm">第 ${combat.round} 回合</strong>
-          </div>
-          ${combat.finished ? `<button type="button" class="btn btn-accent btn-sm" data-action="close-combat">收招离开</button>` : ""}
+  const headHtml = `
+    <div>
+      <span class="badge ${combat.mode === "spar" || combat.mode === "arena" ? "badge-accent" : "badge-danger"}">
+        ${combat.mode === "spar" ? "点到为止 · 切磋" : combat.mode === "arena" ? "华岳论剑" : combat.mode === "boss" ? "终极决战" : "江湖死斗"}
+      </span>
+      <strong class="ml-sm">第 ${combat.round} 回合</strong>
+    </div>
+    ${combat.finished ? `<button type="button" class="btn btn-accent btn-sm" data-action="close-combat">收招离开</button>` : ""}
+  `;
+
+  const bodyHtml = `
+    <div class="combat-arena">
+      <div class="fighter-card">
+        <div class="fighter-head">
+          <strong>${esc(state.name)}</strong>
+          <span class="muted small-text">${esc(p.atkSkill.name)}</span>
         </div>
-
-        <div class="combat-arena">
-          <div class="fighter-card">
-            <div class="fighter-head">
-              <strong>${esc(state.name)}</strong>
-              <span class="muted small-text">${esc(p.atkSkill.name)}</span>
-            </div>
-            <div class="bar-row">
-              <span>气血</span>
-              <div class="bar bar-lg"><div class="bar-fill fill-hp" style="width:${pct(p.hp, p.maxHp)}%"></div></div>
-              <strong>${p.hp}/${p.maxHp}</strong>
-            </div>
-            <div class="bar-row">
-              <span>内力</span>
-              <div class="bar bar-lg"><div class="bar-fill fill-mp" style="width:${pct(p.mp, p.maxMp)}%"></div></div>
-              <strong>${p.mp}/${p.maxMp}</strong>
-            </div>
-            <div class="status-row">${statusTags(p.statuses)}${p.guarding ? '<span class="st-tag st-guard">架招中</span>' : ""}</div>
-          </div>
-
-          <div class="vs-divider">对决</div>
-
-          <div class="fighter-card is-enemy">
-            <div class="fighter-head">
-              <strong>${esc(e.name)}</strong>
-              <span class="muted small-text">${esc(e.title)}</span>
-            </div>
-            <div class="bar-row">
-              <span>气血</span>
-              <div class="bar bar-lg"><div class="bar-fill fill-hp" style="width:${pct(e.hp, e.maxHp)}%"></div></div>
-              <strong>${e.hp}/${e.maxHp}</strong>
-            </div>
-            <div class="bar-row">
-              <span>内力</span>
-              <div class="bar bar-lg"><div class="bar-fill fill-mp" style="width:${pct(e.mp, e.maxMp)}%"></div></div>
-              <strong>${e.mp}/${e.maxMp}</strong>
-            </div>
-            <div class="status-row">
-              ${statusTags(e.statuses)}
-              ${e.telegraph ? `<span class="st-tag st-warn">蓄力绝杀：${esc(e.specialName)}</span>` : ""}
-            </div>
-          </div>
+        <div class="bar-row">
+          <span>气血</span>
+          <div class="bar bar-lg"><div class="bar-fill fill-hp" style="width:${pct(p.hp, p.maxHp)}%"></div></div>
+          <strong>${p.hp}/${p.maxHp}</strong>
         </div>
-
-        <div class="combat-log">
-          ${combat.log.map((l) => `<div class="c-log c-${l.kind}">${esc(l.text)}</div>`).join("")}
+        <div class="bar-row">
+          <span>内力</span>
+          <div class="bar bar-lg"><div class="bar-fill fill-mp" style="width:${pct(p.mp, p.maxMp)}%"></div></div>
+          <strong>${p.mp}/${p.maxMp}</strong>
         </div>
+        <div class="status-row">${statusTags(p.statuses)}${p.guarding ? '<span class="st-tag st-guard">架招中</span>' : ""}</div>
+      </div>
 
-        ${
-          combat.finished
-            ? `
-            <div class="combat-summary">
-              <h3>${esc(combat.summary.title)}</h3>
-              <p>${esc(combat.summary.text)}</p>
-              ${combat.summary.extras.map((x) => `<p class="summary-extra">✦ ${esc(x)}</p>`).join("")}
-              <button type="button" class="btn btn-accent" data-action="close-combat">返回江湖</button>
-            </div>
-          `
-            : `
-            <div class="combat-controls">
-              <button type="button" class="btn btn-accent" data-action="combat-act" data-act="attack">
-                [1] 出招 · ${esc(p.atkSkill.name)}
-              </button>
-              <button
-                type="button"
-                class="btn btn-danger"
-                data-action="combat-act"
-                data-act="special"
-                ${!sp || p.specialCd > 0 || p.mp < sp.mpCost ? "disabled" : ""}
-                title="${sp ? esc(sp.desc) : ""}"
-              >
-                [2] 绝招 · ${sp ? esc(sp.name) : "无"} ${
-                sp ? (p.specialCd > 0 ? `(冷却 ${p.specialCd})` : `(${sp.mpCost}内)`) : ""
-              }
-              </button>
-              <button type="button" class="btn btn-soft" data-action="combat-act" data-act="guard">
-                [3] 运功架招（减伤+回气）
-              </button>
-              <button type="button" class="btn btn-ghost" data-action="combat-act" data-act="flee" ${combat.mode === "boss" ? "disabled" : ""}>
-                [4] 轻功脱身
-              </button>
-            </div>
-            ${
-              usablePills.length
-                ? `<div class="combat-pills">
-                    <span class="muted small-text">丹药：</span>
-                    ${usablePills
-                      .map(
-                        ({ item, qty }) =>
-                          `<button type="button" class="btn btn-ghost btn-xs" data-action="combat-item" data-item="${item.id}">${esc(item.name)} ×${qty}</button>`
-                      )
-                      .join("")}
-                  </div>`
-                : ""
-            }
-          `
-        }
+      <div class="vs-divider">对决</div>
+
+      <div class="fighter-card is-enemy">
+        <div class="fighter-head">
+          <strong>${esc(e.name)}</strong>
+          <span class="muted small-text">${esc(e.title)}</span>
+        </div>
+        <div class="bar-row">
+          <span>气血</span>
+          <div class="bar bar-lg"><div class="bar-fill fill-hp" style="width:${pct(e.hp, e.maxHp)}%"></div></div>
+          <strong>${e.hp}/${e.maxHp}</strong>
+        </div>
+        <div class="bar-row">
+          <span>内力</span>
+          <div class="bar bar-lg"><div class="bar-fill fill-mp" style="width:${pct(e.mp, e.maxMp)}%"></div></div>
+          <strong>${e.mp}/${e.maxMp}</strong>
+        </div>
+        <div class="status-row">
+          ${statusTags(e.statuses)}
+          ${e.telegraph ? `<span class="st-tag st-warn">蓄力绝杀：${esc(e.specialName)}</span>` : ""}
+        </div>
       </div>
     </div>
+
+    <div class="combat-log">
+      ${combat.log.map((l) => `<div class="c-log c-${l.kind}">${esc(l.text)}</div>`).join("")}
+    </div>
+
+    ${
+      combat.finished
+        ? `
+        <div class="combat-summary">
+          <h3>${esc(combat.summary.title)}</h3>
+          <p>${esc(combat.summary.text)}</p>
+          ${combat.summary.extras.map((x) => `<p class="summary-extra">✦ ${esc(x)}</p>`).join("")}
+          <button type="button" class="btn btn-accent" data-action="close-combat">返回江湖</button>
+        </div>
+      `
+        : `
+        <div class="combat-controls">
+          <button type="button" class="btn btn-accent" data-action="combat-act" data-act="attack">
+            [1] 出招 · ${esc(p.atkSkill.name)}
+          </button>
+          <button
+            type="button"
+            class="btn btn-danger"
+            data-action="combat-act"
+            data-act="special"
+            ${!sp || p.specialCd > 0 || p.mp < sp.mpCost ? "disabled" : ""}
+            title="${sp ? esc(sp.desc) : ""}"
+          >
+            [2] 绝招 · ${sp ? esc(sp.name) : "无"} ${
+            sp ? (p.specialCd > 0 ? `(冷却 ${p.specialCd})` : `(${sp.mpCost}内)`) : ""
+          }
+          </button>
+          <button type="button" class="btn btn-soft" data-action="combat-act" data-act="guard">
+            [3] 运功架招（减伤+回气）
+          </button>
+          <button type="button" class="btn btn-ghost" data-action="combat-act" data-act="flee" ${combat.mode === "boss" ? "disabled" : ""}>
+            [4] 轻功脱身
+          </button>
+        </div>
+        ${
+          usablePills.length
+            ? `<div class="combat-pills">
+                <span class="muted small-text">丹药：</span>
+                ${usablePills
+                  .map(
+                    ({ item, qty }) =>
+                      `<button type="button" class="btn btn-ghost btn-xs" data-action="combat-item" data-item="${item.id}">${esc(item.name)} ×${qty}</button>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+      `
+    }
   `;
+
+  return { headHtml, bodyHtml };
 }
 
-function renderModal(state, d, modal) {
+export function renderModalHTML(state, d, modal) {
+  if (!modal) return "";
   let title = "";
   let body = "";
 
-  if (modal.type === "shop") {
+  if (modal.type === "npc") {
+    const npc = NPCS[modal.npcId];
+    if (!npc) return "";
+    title = `${npc.name} · ${npc.title}`;
+    body = `
+      <p class="event-story">${esc(npc.desc)}</p>
+      <div class="npc-quote">「${esc(modal.reply || npc.greeting)}」</div>
+      <div class="npc-modal-actions">${renderNpcButtonsHTML(state, modal.npcId)}</div>
+    `;
+  } else if (modal.type === "minimap") {
+    title = "九州舆图 · 轻功快传";
+    body = renderMapHTML(state);
+  } else if (modal.type === "shop") {
     const npc = NPCS[modal.npcId];
     const ids = SHOPS[npc.shopId] || [];
     title = `${npc.name} · 货栈交易（随身银两：${state.silver} 两）`;
@@ -812,7 +876,7 @@ function renderModal(state, d, modal) {
 
   return `
     <div class="modal-backdrop" data-action="backdrop-close" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-      <div class="modal-box">
+      <div class="modal-box ${modal.type === "minimap" ? "minimap-modal" : ""}">
         <div class="modal-head">
           <h3>${esc(title)}</h3>
           ${modal.type !== "event" ? `<button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">关闭</button>` : ""}
@@ -823,7 +887,7 @@ function renderModal(state, d, modal) {
   `;
 }
 
-function renderTitleScreen(uiState) {
+export function renderTitleScreenHTML(uiState) {
   const { draft, hasAutoSave, isDark, toast } = uiState;
   const origin = ORIGINS.find((o) => o.id === draft.originId) || ORIGINS[0];
   const slots = listSlots().filter((s) => s.meta);
@@ -839,7 +903,7 @@ function renderTitleScreen(uiState) {
         <section class="title-hero">
           <div class="seal-mark" aria-hidden="true">墨</div>
           <h1>墨韵江湖</h1>
-          <p class="title-sub">致敬经典《英雄坛说》的现代极简武侠开放世界 RPG。自平安镇起步，读书拜师、打坐练武、行侠跑环、论剑华岳，揭开黑风崖玄冥暗潮。</p>
+          <p class="title-sub">致敬经典《英雄坛说》的 2D 水墨开放世界武侠 RPG。在平安镇与九州山河自由漫步，寻访名宿拜师学艺、打坐练武、刀光剑影论剑华岳。</p>
           ${
             hasAutoSave
               ? `<div class="continue-row">

@@ -386,6 +386,97 @@ button, input, textarea { font: inherit; color: inherit; }
   gap: 1rem;
 }
 
+/* ======================== 2D 可行走世界地图与实时战斗舞台 ======================== */
+.world-card {
+  overflow: hidden;
+}
+.world-head-left, .world-head-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.world-loc-now {
+  font-family: var(--font-serif);
+  font-size: 1.05rem;
+}
+.world-canvas-wrap {
+  position: relative;
+  width: 100%;
+  background: var(--bg);
+}
+.world-canvas {
+  display: block;
+  width: 100%;
+  height: 410px;
+  cursor: pointer;
+  touch-action: none;
+}
+.world-foot {
+  padding: 0.48rem 0.95rem 0.58rem;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* 移动端/触屏半透明方向盘（右下角浮层） */
+.touch-dpad {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: none;
+  grid-template-areas:
+    ". up ."
+    "left . right"
+    ". down .";
+  grid-template-columns: repeat(3, 38px);
+  grid-template-rows: repeat(3, 38px);
+  gap: 4px;
+  user-select: none;
+  touch-action: none;
+}
+.dpad-btn {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(6px);
+  font-weight: 700;
+  font-size: 1rem;
+  cursor: pointer;
+}
+.dpad-btn:active { background: var(--accent); color: var(--accent-text); }
+.dpad-up { grid-area: up; }
+.dpad-left { grid-area: left; }
+.dpad-right { grid-area: right; }
+.dpad-down { grid-area: down; }
+
+.combat-stage-wrap {
+  padding: 0.75rem 1.15rem 0;
+}
+.combat-canvas {
+  display: block;
+  width: 100%;
+  height: 176px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+
+.npc-quote {
+  padding: 0.78rem 0.95rem;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border-left: 3.5px solid var(--accent);
+  margin-bottom: 1rem;
+  font-size: 0.94rem;
+}
+.npc-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.minimap-modal { width: min(720px, 100%); }
+
 /* ======================== 舆图卡片 ======================== */
 .card-head {
   display: flex;
@@ -999,6 +1090,8 @@ button, input, textarea { font: inherit; color: inherit; }
 /* ======================== 响应式适配 ======================== */
 @media (max-width: 980px) {
   .hide-md { display: none; }
+  .world-canvas { height: 340px; }
+  .touch-dpad { display: grid; }
   .workspace {
     grid-template-columns: 1fr;
     padding-bottom: 5.2rem;
