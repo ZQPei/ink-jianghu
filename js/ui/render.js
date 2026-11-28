@@ -1,4 +1,4 @@
-// 墨韵江湖 — 全部 UI 局部渲染器（保留 2D 世界与战斗 Canvas 稳定不闪烁）
+// 墨韵江湖 3.0 — 全屏沉浸式国风游戏 HUD、古卷弹窗与标题画卷渲染器
 
 import { REGIONS, LOCATIONS } from "../data/world.js";
 import { SKILLS } from "../data/skills.js";
@@ -8,6 +8,18 @@ import { ORIGINS, MAIN_QUEST_STEPS, BOUNTY_TEMPLATES, ACHIEVEMENTS } from "../da
 import { computeDerived, listSlots, getPreLoadBackup, exportSaveCode } from "../engine/state.js";
 import { getSkillLearnCap, getUpgradeCost, getEndingInfo } from "../engine/actions.js";
 import { renderMapHTML } from "./map.js";
+import { getPlayerVisual, getNpcVisual, renderPortraitDataURL } from "./sprites.js";
+import { sound } from "./audio.js";
+
+const portraitCache = new Map();
+
+function getCachedPortrait(key, style, isDark) {
+  const ck = `${key}:${isDark ? "d" : "l"}:${style.robe}:${style.prop}:${style.hat}`;
+  if (!portraitCache.has(ck)) {
+    portraitCache.set(ck, renderPortraitDataURL(style, isDark));
+  }
+  return portraitCache.get(ck);
+}
 
 function esc(str) {
   return String(str ?? "")
@@ -36,32 +48,24 @@ const WEAPON_TYPE_LABEL = {
   hidden: "暗器",
 };
 
+// 全屏游戏壳（Canvas 永远挂载不销毁，HUD 浮层精准局部刷新）
 export function renderGameShellHTML() {
   return `
-    <div class="app-shell">
-      <div id="topbar-root"></div>
-      <div id="workspace-root" class="workspace mobile-view-explore">
-        <section class="col-main">
-          <div class="world-card card">
-            <div id="world-head-root" class="card-head world-head"></div>
-            <div class="world-canvas-wrap">
-              <canvas id="world-stage-canvas" class="world-canvas" aria-label="墨韵江湖 2D 可行走世界地图"></canvas>
-              <div class="touch-dpad" aria-label="方向移动">
-                <button type="button" class="dpad-btn dpad-up" data-dpad="0,-1" aria-label="向上走">↑</button>
-                <button type="button" class="dpad-btn dpad-left" data-dpad="-1,0" aria-label="向左走">←</button>
-                <button type="button" class="dpad-btn dpad-right" data-dpad="1,0" aria-label="向右走">→</button>
-                <button type="button" class="dpad-btn dpad-down" data-dpad="0,1" aria-label="向下走">↓</button>
-              </div>
-            </div>
-            <div class="world-foot">
-              <span class="muted small-text">点击地面或人物自由行走 · WASD / 方向键漫步 · Space 与身旁人物互动</span>
-            </div>
-          </div>
-          <div id="location-root"></div>
-        </section>
-        <aside id="side-root" class="col-side"></aside>
+    <div class="game-viewport">
+      <canvas id="world-stage-canvas" class="fullscreen-world-canvas" aria-label="墨韵江湖 2D 水墨开放世界"></canvas>
+
+      <div id="hud-tl-root" class="hud-layer hud-tl"></div>
+      <div id="hud-tr-root" class="hud-layer hud-tr"></div>
+      <div id="hud-bl-root" class="hud-layer hud-bl"></div>
+      <div id="hud-bottom-root" class="hud-layer hud-bottom"></div>
+
+      <div class="touch-dpad" aria-label="方向移动">
+        <button type="button" class="dpad-btn dpad-up" data-dpad="0,-1" aria-label="向上走">↑</button>
+        <button type="button" class="dpad-btn dpad-left" data-dpad="-1,0" aria-label="向左走">←</button>
+        <button type="button" class="dpad-btn dpad-right" data-dpad="1,0" aria-label="向右走">→</button>
+        <button type="button" class="dpad-btn dpad-down" data-dpad="0,1" aria-label="向下走">↓</button>
       </div>
-      <div id="mobile-nav-root"></div>
+
       <div id="combat-root"></div>
       <div id="modal-root"></div>
       <div id="toast-root"></div>
@@ -69,67 +73,155 @@ export function renderGameShellHTML() {
   `;
 }
 
-export function renderWorldHeadHTML(state) {
-  const loc = LOCATIONS[state.location] || LOCATIONS.square;
-  const region = REGIONS[loc.region];
-  const portalTarget = loc.region === "town" ? "south_road" : "south_gate";
-  const portalLabel = loc.region === "town" ? "出镇闯九州 →" : "← 返回平安镇";
+// 左上角 · 侠客玉牌 HUD
+export function renderHudTopLeftHTML(state, d, isDark) {
+  const pStyle = getPlayerVisual(state);
+  const portrait = getCachedPortrait("player", pStyle, isDark);
   return `
-    <div class="world-head-left">
-      <span class="badge badge-region">${esc(region.name)}</span>
-      <strong class="world-loc-now">${esc(loc.name)}</strong>
-      <span class="muted small-text hide-sm">${esc(region.subtitle)}</span>
-    </div>
-    <div class="world-head-right">
-      <button type="button" class="btn btn-soft btn-xs" data-action="open-modal" data-modal="minimap">舆图快传</button>
-      <button type="button" class="btn btn-accent btn-xs" data-action="portal-jump" data-target="${portalTarget}">${portalLabel}</button>
+    <div class="hero-plate glass-panel">
+      <button type="button" class="avatar-ring" data-action="open-panel" data-panel="character" title="查看人物属性 (C)">
+        <img src="${portrait}" alt="${esc(state.name)}" width="54" height="54" />
+        <span class="realm-seal">${esc(d.realm.slice(0, 2))}</span>
+      </button>
+      <div class="hero-plate-info">
+        <div class="hero-plate-head">
+          <strong class="hero-name">${esc(state.name)}</strong>
+          <span class="badge badge-sect">${esc(d.sectInfo.name)}</span>
+          <span class="badge badge-realm hide-xs">${esc(d.realm)}</span>
+          <span class="muted small-text hide-sm">第${state.days}日</span>
+        </div>
+        <div class="hero-bars">
+          <div class="hud-bar-row" title="气血 ${state.hp}/${d.maxHp}">
+            <span class="bar-tag tag-hp">血</span>
+            <div class="bar"><div class="bar-fill fill-hp" style="width:${pct(state.hp, d.maxHp)}%"></div></div>
+            <span class="bar-num">${state.hp}/${d.maxHp}</span>
+          </div>
+          <div class="hud-bar-row" title="内力 ${state.mp}/${d.maxMp}">
+            <span class="bar-tag tag-mp">内</span>
+            <div class="bar"><div class="bar-fill fill-mp" style="width:${pct(state.mp, d.maxMp)}%"></div></div>
+            <span class="bar-num">${state.mp}/${d.maxMp}</span>
+          </div>
+        </div>
+        <div class="hero-plate-foot">
+          <span class="mini-stat" title="精力">精 <strong>${state.energy}</strong></span>
+          <span class="mini-stat" title="饱食">饱 <strong>${state.hunger}</strong></span>
+          <span class="mini-stat stat-gold" title="银两">银 <strong>${state.silver}</strong></span>
+          <span class="mini-stat stat-pot" title="潜能">潜 <strong>${state.potency}</strong></span>
+        </div>
+      </div>
     </div>
   `;
 }
 
-export function renderTopBarHTML(state, d, isDark) {
+// 右上角 · 区域卷标 + 工具栏 + 主线浮条
+export function renderHudTopRightHTML(state, d, isDark) {
+  const loc = d.locationInfo;
+  const region = REGIONS[loc.region];
+  const portalTarget = loc.region === "town" ? "south_road" : "south_gate";
+  const portalLabel = loc.region === "town" ? "闯九州" : "回平安镇";
+  const mainStepObj = MAIN_QUEST_STEPS[Math.min(state.mainStep, MAIN_QUEST_STEPS.length - 1)];
+
   return `
-    <header class="topbar">
-      <div class="topbar-left">
-        <a class="back-hub" href="../" title="返回 Play Hub">← Play Hub</a>
-        <div class="brand-identity">
-          <strong class="hero-name">${esc(state.name)}</strong>
-          <span class="badge badge-sect">${esc(d.sectInfo.name)}</span>
-          <span class="badge badge-realm">${esc(d.realm)}</span>
-          <span class="muted small-text hide-sm">第 ${state.days} 日 · ${state.age} 岁</span>
-        </div>
+    <div class="tr-toolbar glass-panel">
+      <div class="tr-loc">
+        <span class="badge badge-region">${esc(region.name)}</span>
+        <strong class="tr-loc-name">${esc(loc.name)}</strong>
       </div>
+      <div class="tr-actions">
+        <button type="button" class="btn btn-accent btn-xs" data-action="portal-jump" data-target="${portalTarget}">${portalLabel}</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="toggle-mute" title="${sound.muted ? "开启音效" : "静音"}">${sound.muted ? "静音" : "音效"}</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="toggle-theme">${isDark ? "宣纸" : "墨玉"}</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="open-modal" data-modal="save">存档</button>
+        <a class="btn btn-ghost btn-xs hub-link" href="../" title="返回 Play Hub">主页</a>
+      </div>
+    </div>
+    <button type="button" class="quest-tracker glass-panel" data-action="open-panel" data-panel="quests" title="查看主线与悬赏详情 (Q)">
+      <span class="quest-dot"></span>
+      <span class="quest-tracker-text"><strong>${esc(mainStepObj.title)}</strong> · ${esc(mainStepObj.goal)}</span>
+    </button>
+  `;
+}
 
-      <div class="topbar-vitals">
-        <div class="vital-chip" title="气血">
-          <span class="vital-label">气血</span>
-          <div class="bar"><div class="bar-fill fill-hp" style="width:${pct(state.hp, d.maxHp)}%"></div></div>
-          <span class="vital-num">${state.hp}/${d.maxHp}</span>
-        </div>
-        <div class="vital-chip" title="内力">
-          <span class="vital-label">内力</span>
-          <div class="bar"><div class="bar-fill fill-mp" style="width:${pct(state.mp, d.maxMp)}%"></div></div>
-          <span class="vital-num">${state.mp}/${d.maxMp}</span>
-        </div>
-        <div class="vital-chip hide-md" title="精力">
-          <span class="vital-label">精力</span>
-          <div class="bar"><div class="bar-fill fill-en" style="width:${pct(state.energy, 100)}%"></div></div>
-          <span class="vital-num">${state.energy}</span>
-        </div>
-        <div class="vital-chip hide-md" title="饱食">
-          <span class="vital-label">饱食</span>
-          <div class="bar"><div class="bar-fill fill-hu" style="width:${pct(state.hunger, 100)}%"></div></div>
-          <span class="vital-num">${state.hunger}</span>
-        </div>
-      </div>
+// 左下角 · 淡雅实时见闻气泡（最近 3 条）
+export function renderHudBottomLeftHTML(state) {
+  const recent = state.logs.slice(0, 3);
+  return `
+    <button type="button" class="live-feed glass-panel" data-action="open-panel" data-panel="log" title="点击展开完整江湖见闻录 (L)">
+      ${recent
+        .map(
+          (l) => `
+          <div class="feed-line log-${l.kind}">
+            <span class="feed-time">${esc(l.time)}</span>
+            <span class="feed-text">${esc(l.text)}</span>
+          </div>
+        `
+        )
+        .join("")}
+    </button>
+  `;
+}
 
-      <div class="topbar-right">
-        <div class="currency-pill" title="随身银两"><span>银两</span><strong>${state.silver}</strong></div>
-        <div class="currency-pill" title="武学潜能"><span>潜能</span><strong>${state.potency}</strong></div>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="open-modal" data-modal="save">存档</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-theme" aria-pressed="${isDark ? "true" : "false"}">${isDark ? "浅色" : "深色"}</button>
-      </div>
-    </header>
+// 底部居中 · 情境交互胶囊 + 主功能卷轴 Dock
+export function renderHudBottomHTML(state, d, nearNpcId, isDark) {
+  const loc = d.locationInfo;
+  const nearNpc = nearNpcId && NPCS[nearNpcId] ? NPCS[nearNpcId] : null;
+  const nearPortrait = nearNpc ? getCachedPortrait(nearNpc.id, getNpcVisual(nearNpc.id), isDark) : "";
+
+  const actionPills = (loc.actions || [])
+    .map((act) => {
+      const isPrimary = act.id === "bounty_board" || act.id === "arena_challenge" || act.id === "travel_region";
+      return `<button type="button" class="btn ${isPrimary ? "btn-accent" : "btn-soft"} btn-sm" data-action="loc-action" data-id="${act.id}" title="${esc(act.desc)}">${esc(act.label)}</button>`;
+    })
+    .join("");
+
+  const nearbyNpcPills = (loc.npcs || [])
+    .filter((nid) => nid !== nearNpcId)
+    .slice(0, 3)
+    .map((nid) => {
+      const n = NPCS[nid];
+      if (!n) return "";
+      return `<button type="button" class="btn btn-ghost btn-sm npc-quick-pill" data-action="open-npc" data-npc="${nid}">${esc(n.name)}</button>`;
+    })
+    .join("");
+
+  return `
+    <div class="bottom-stack">
+      ${
+        nearNpc
+          ? `
+          <div class="near-npc-bar glass-panel">
+            <img class="near-avatar" src="${nearPortrait}" alt="" width="36" height="36" />
+            <div class="near-meta">
+              <strong>${esc(nearNpc.name)}</strong>
+              <span class="muted small-text">${esc(nearNpc.title)}</span>
+            </div>
+            <div class="near-btns">
+              ${renderNpcButtonsHTML(state, nearNpc.id)}
+            </div>
+          </div>
+        `
+          : ""
+      }
+
+      ${
+        actionPills || nearbyNpcPills
+          ? `<div class="context-bar glass-panel">
+              <span class="context-loc-tag hide-xs">${esc(loc.name)}</span>
+              ${actionPills}
+              ${nearbyNpcPills}
+            </div>`
+          : ""
+      }
+
+      <nav class="dock glass-panel" aria-label="游戏功能菜单">
+        <button type="button" class="dock-btn" data-action="open-panel" data-panel="character"><span class="dock-ic">侠</span><span>人物</span></button>
+        <button type="button" class="dock-btn" data-action="open-panel" data-panel="skills"><span class="dock-ic">武</span><span>武学</span></button>
+        <button type="button" class="dock-btn" data-action="open-panel" data-panel="bag"><span class="dock-ic">囊</span><span>行囊</span></button>
+        <button type="button" class="dock-btn" data-action="open-panel" data-panel="quests"><span class="dock-ic">榜</span><span>江湖</span></button>
+        <button type="button" class="dock-btn" data-action="open-modal" data-modal="minimap"><span class="dock-ic">图</span><span>舆图</span></button>
+        <button type="button" class="dock-btn" data-action="open-panel" data-panel="log"><span class="dock-ic">录</span><span>见闻</span></button>
+      </nav>
+    </div>
   `;
 }
 
@@ -157,7 +249,7 @@ export function renderNpcButtonsHTML(state, npcId) {
     btns.push(`<button type="button" class="btn btn-accent btn-xs" data-action="hermit-wine">敬十年女儿红</button>`);
   }
   if (npc.combat) {
-    let fightLabel = npc.combat.mode === "spar" ? "切磋" : npc.combat.mode === "boss" ? "终极决战" : "迎战";
+    const fightLabel = npc.combat.mode === "spar" ? "切磋" : npc.combat.mode === "boss" ? "终极决战" : "迎战";
     const lockedBoss = npc.id === "boss_ye_wuhen" && !state.inventory.xuanming_seal && !state.flags.boss_defeated;
     btns.push(
       `<button type="button" class="btn ${npc.combat.mode === "spar" ? "btn-soft" : "btn-danger"} btn-xs" data-action="start-combat" data-npc="${npcId}" ${
@@ -168,341 +260,11 @@ export function renderNpcButtonsHTML(state, npcId) {
   return btns.join("");
 }
 
-export function renderLocationHTML(state, d) {
-  const loc = d.locationInfo;
-  const mainStepObj = MAIN_QUEST_STEPS[Math.min(state.mainStep, MAIN_QUEST_STEPS.length - 1)];
-
-  const actionBtns = (loc.actions || [])
-    .map((act) => {
-      let extraClass = "btn-soft";
-      if (act.id === "bounty_board" || act.id === "arena_challenge" || act.id === "travel_region") {
-        extraClass = "btn-accent";
-      }
-      return `
-        <button type="button" class="btn ${extraClass} btn-sm action-btn" data-action="loc-action" data-id="${act.id}" title="${esc(act.desc)}">
-          <span>${esc(act.label)}</span>
-        </button>
-      `;
-    })
-    .join("");
-
-  const npcCards = (loc.npcs || [])
-    .map((npcId) => {
-      const npc = NPCS[npcId];
-      if (!npc) return "";
-      return `
-        <div class="npc-card">
-          <div class="npc-head">
-            <div>
-              <strong class="npc-name">${esc(npc.name)}</strong>
-              <span class="npc-title">${esc(npc.title)}</span>
-            </div>
-            ${npc.combat ? `<span class="muted small-text">气血 ${npc.combat.hp}</span>` : ""}
-          </div>
-          <p class="npc-desc">${esc(npc.desc)}</p>
-          <div class="npc-actions">${renderNpcButtonsHTML(state, npcId)}</div>
-        </div>
-      `;
-    })
-    .join("");
-
-  return `
-    <div class="location-card card">
-      <div class="loc-header">
-        <div class="loc-title-row">
-          <h2>${esc(loc.name)}</h2>
-          <span class="badge">${esc(loc.tag)}</span>
-        </div>
-        <p class="loc-desc">${esc(loc.desc)}</p>
-      </div>
-
-      <div class="quest-banner" data-action="tab" data-tab="quests" role="button" tabindex="0">
-        <span class="quest-pill">主线</span>
-        <span class="quest-text"><strong>${esc(mainStepObj.title)}：</strong>${esc(mainStepObj.goal)}</span>
-      </div>
-
-      ${actionBtns ? `<div class="loc-actions-row">${actionBtns}</div>` : ""}
-
-      <div class="npc-section">
-        <h3 class="section-sub">此地人物（也可在上方地图直接点击小人）</h3>
-        <div class="npc-grid">${npcCards || '<p class="muted">此处寂静无人。</p>'}</div>
-      </div>
-    </div>
-  `;
-}
-
-export function renderSideColumnHTML(state, d, activeTab) {
-  return `
-    <div class="side-tabs card">
-      <nav class="tab-bar" role="tablist">
-        <button type="button" class="tab-btn ${activeTab === "character" ? "is-active" : ""}" data-action="tab" data-tab="character">人物</button>
-        <button type="button" class="tab-btn ${activeTab === "skills" ? "is-active" : ""}" data-action="tab" data-tab="skills">武学</button>
-        <button type="button" class="tab-btn ${activeTab === "bag" ? "is-active" : ""}" data-action="tab" data-tab="bag">行囊</button>
-        <button type="button" class="tab-btn ${activeTab === "quests" ? "is-active" : ""}" data-action="tab" data-tab="quests">江湖</button>
-      </nav>
-      <div class="tab-content">
-        ${renderSideTab(state, d, activeTab)}
-      </div>
-    </div>
-    ${renderLogPanel(state)}
-  `;
-}
-
-export function renderMobileNavHTML(mobileView) {
-  return `
-    <nav class="mobile-bottom-nav" aria-label="移动端主导航">
-      <button type="button" class="mob-nav-btn ${mobileView === "explore" ? "is-active" : ""}" data-action="mobile-view" data-view="explore">江湖地图</button>
-      <button type="button" class="mob-nav-btn ${mobileView === "panel" ? "is-active" : ""}" data-action="mobile-view" data-view="panel">人物 · 武学</button>
-      <button type="button" class="mob-nav-btn ${mobileView === "log" ? "is-active" : ""}" data-action="mobile-view" data-view="log">见闻录</button>
-    </nav>
-  `;
-}
-
-function renderSideTab(state, d, activeTab) {
-  if (activeTab === "character") {
-    const eqW = state.equipment.weapon ? ITEMS[state.equipment.weapon] : null;
-    const eqA = state.equipment.armor ? ITEMS[state.equipment.armor] : null;
-    const eqAcc = state.equipment.accessory ? ITEMS[state.equipment.accessory] : null;
-
-    return `
-      <div class="panel-stack">
-        <div class="stat-hero-row">
-          <div>
-            <div class="muted small-text">综合江湖战力</div>
-            <div class="power-num">${d.power}</div>
-          </div>
-          <div class="right-align">
-            <div class="badge badge-realm">${esc(d.realm)}</div>
-            <div class="muted small-text mt-xs">${esc(d.karmaLabel)}（正气 ${state.karma}）</div>
-          </div>
-        </div>
-
-        <div class="stat-grid-4">
-          <div class="stat-box"><span>臂力</span><strong>${state.attrs.str}</strong></div>
-          <div class="stat-box"><span>身法</span><strong>${state.attrs.agi}</strong></div>
-          <div class="stat-box"><span>根骨</span><strong>${state.attrs.con}</strong></div>
-          <div class="stat-box"><span>悟性</span><strong>${state.attrs.int}</strong></div>
-        </div>
-
-        <div class="stat-grid-2">
-          <div class="kv-row"><span>外功攻击</span><strong>${d.atk}</strong></div>
-          <div class="kv-row"><span>护体防御</span><strong>${d.def}</strong></div>
-          <div class="kv-row"><span>出手速度</span><strong>${d.speed}</strong></div>
-          <div class="kv-row"><span>轻功闪避</span><strong>${d.dodge}%</strong></div>
-          <div class="kv-row"><span>会心暴击</span><strong>${d.crit}%</strong></div>
-          <div class="kv-row"><span>实战经验</span><strong>${state.exp}</strong></div>
-        </div>
-
-        ${
-          !d.weaponMatched
-            ? `<div class="warn-tip">当前装备武器与外功「${esc(d.atkSkill.name)}」（需${WEAPON_TYPE_LABEL[d.reqType]}）不契合，攻击威力降至 72%。</div>`
-            : ""
-        }
-
-        <div>
-          <h4 class="mini-title">当前穿戴</h4>
-          <div class="equip-list">
-            <div class="equip-row">
-              <span class="muted">兵器</span>
-              <span>${eqW ? esc(eqW.name) : "空手"}</span>
-              ${eqW ? `<button type="button" class="btn btn-ghost btn-xs" data-action="unequip" data-slot="weapon">卸下</button>` : ""}
-            </div>
-            <div class="equip-row">
-              <span class="muted">护甲</span>
-              <span>${eqA ? esc(eqA.name) : "未穿戴"}</span>
-              ${eqA ? `<button type="button" class="btn btn-ghost btn-xs" data-action="unequip" data-slot="armor">卸下</button>` : ""}
-            </div>
-            <div class="equip-row">
-              <span class="muted">饰品</span>
-              <span>${eqAcc ? esc(eqAcc.name) : "未佩戴"}</span>
-              ${eqAcc ? `<button type="button" class="btn btn-ghost btn-xs" data-action="unequip" data-slot="accessory">卸下</button>` : ""}
-            </div>
-          </div>
-        </div>
-
-        <div class="muted small-text">
-          精力 ${state.energy}/100 · 饱食 ${state.hunger}/100 · 胜 ${state.stats.wins} 场 · 悬赏 ${state.bountyDoneCount} 次
-        </div>
-      </div>
-    `;
-  }
-
-  if (activeTab === "skills") {
-    const ownedIds = Object.keys(state.skills).filter((id) => state.skills[id] > 0 && SKILLS[id]);
-    const order = { attack: 1, neigong: 2, qinggong: 3, basic: 4, literacy: 5 };
-    ownedIds.sort((a, b) => (order[SKILLS[a].type] || 9) - (order[SKILLS[b].type] || 9));
-
-    const rows = ownedIds
-      .map((id) => {
-        const sk = SKILLS[id];
-        const lv = state.skills[id];
-        const cap = getSkillLearnCap(state, id, null);
-        const isEquipped =
-          state.equippedSkills.attack === id ||
-          state.equippedSkills.neigong === id ||
-          state.equippedSkills.qinggong === id;
-        const canEquip = sk.type !== "literacy" && !isEquipped;
-        const selfPot = Math.round(getUpgradeCost(state, id, null).potency * 1.15);
-
-        return `
-          <div class="skill-row ${isEquipped ? "is-equipped" : ""}">
-            <div class="skill-row-top">
-              <div>
-                <strong>${esc(sk.name)}</strong>
-                ${isEquipped ? `<span class="badge badge-accent">运使中</span>` : ""}
-              </div>
-              <span class="skill-lv">Lv.${lv} <span class="muted">/ ${cap}</span></span>
-            </div>
-            <p class="muted small-text">${esc(sk.passive || sk.desc)}</p>
-            <div class="skill-row-actions">
-              ${canEquip ? `<button type="button" class="btn btn-soft btn-xs" data-action="equip-skill" data-skill="${id}">装配</button>` : ""}
-              ${
-                sk.type !== "literacy"
-                  ? `<button type="button" class="btn btn-ghost btn-xs" data-action="self-practice" data-skill="${id}" ${
-                      lv >= cap || state.potency < selfPot ? "disabled" : ""
-                    }>自修 (${selfPot}潜)</button>`
-                  : `<span class="muted small-text">往学堂请教</span>`
-              }
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    return `
-      <div class="panel-stack">
-        <div class="info-tip">当前悟性上限基准：<strong>${d.skillCapBase} 级</strong>（提升「读书识字」可继续突破）。找师父请教比闭关自修更省潜能。</div>
-        <div class="skill-list">${rows}</div>
-      </div>
-    `;
-  }
-
-  if (activeTab === "bag") {
-    const entries = Object.entries(state.inventory).filter(([id, qty]) => qty > 0 && ITEMS[id]);
-    if (!entries.length) {
-      return `<p class="muted">行囊空空如也。可去铁铺、药堂或客栈购置补给。</p>`;
-    }
-
-    const rows = entries
-      .map(([id, qty]) => {
-        const it = ITEMS[id];
-        const useLabel =
-          it.type === "weapon" || it.type === "armor" || it.type === "accessory"
-            ? "装备"
-            : it.type === "manual"
-            ? "研读"
-            : it.type === "consumable"
-            ? "使用"
-            : null;
-        const sellRefund = it.price > 0 && it.type !== "quest" ? Math.max(1, Math.floor(it.price * 0.55)) : 0;
-
-        return `
-          <div class="item-row">
-            <div class="item-row-top">
-              <strong>${esc(it.name)} <span class="muted">×${qty}</span></strong>
-              <div class="item-btns">
-                ${useLabel ? `<button type="button" class="btn btn-soft btn-xs" data-action="use-item" data-item="${id}">${useLabel}</button>` : ""}
-                ${sellRefund ? `<button type="button" class="btn btn-ghost btn-xs" data-action="sell-item" data-item="${id}">卖 ${sellRefund}两</button>` : ""}
-              </div>
-            </div>
-            <p class="muted small-text">${esc(it.desc)}</p>
-          </div>
-        `;
-      })
-      .join("");
-
-    return `<div class="panel-stack">${rows}</div>`;
-  }
-
-  const stepObj = MAIN_QUEST_STEPS[Math.min(state.mainStep, MAIN_QUEST_STEPS.length - 1)];
-  const b = state.activeBounty;
-  const achUnlocked = Object.keys(state.achievements).length;
-
-  return `
-    <div class="panel-stack">
-      <div class="quest-box">
-        <div class="quest-box-head">
-          <span class="badge badge-accent">主线 · 玄冥暗潮</span>
-          <span class="muted small-text">进度 ${Math.min(state.mainStep, 6)} / 6</span>
-        </div>
-        <h4>${esc(stepObj.title)}</h4>
-        <p>${esc(stepObj.goal)}</p>
-        <p class="muted small-text">指引：${esc(stepObj.hint)}</p>
-      </div>
-
-      <div class="quest-box">
-        <div class="quest-box-head">
-          <span class="badge">当前悬赏</span>
-          <span class="muted small-text">已完成 ${state.bountyDoneCount} 次</span>
-        </div>
-        ${
-          b
-            ? `
-              <h4>${esc(b.name)}</h4>
-              <p>${esc(b.desc)}</p>
-              <p class="muted small-text">酬劳：银两 +${b.rewardSilver}，潜能 +${b.rewardPotency}${
-                b.type === "kill" ? ` · 进度 ${b.progress || 0}/${b.needCount}` : ""
-              }</p>
-              <div class="mt-xs">
-                <button type="button" class="btn btn-ghost btn-xs" data-action="abandon-bounty">放弃委托</button>
-              </div>
-            `
-            : `<p class="muted small-text">暂无进行中的悬赏。前往平安镇「镇公所」查看悬赏榜。</p>`
-        }
-      </div>
-
-      <div>
-        <h4 class="mini-title">江湖成就碑（${achUnlocked} / ${ACHIEVEMENTS.length}）</h4>
-        <div class="ach-list">
-          ${ACHIEVEMENTS.map((a) => {
-            const done = Boolean(state.achievements[a.id]);
-            return `
-              <div class="ach-item ${done ? "is-done" : ""}">
-                <strong>${done ? "◆" : "◇"} ${esc(a.name)}</strong>
-                <span class="muted small-text">${esc(a.desc)}</span>
-              </div>
-            `;
-          }).join("")}
-        </div>
-      </div>
-
-      ${
-        state.flags.boss_defeated
-          ? `<button type="button" class="btn btn-accent btn-sm" data-action="open-modal" data-modal="ending">重温江湖结局</button>`
-          : ""
-      }
-    </div>
-  `;
-}
-
-function renderLogPanel(state) {
-  return `
-    <div class="log-card card">
-      <div class="card-head">
-        <h3>江湖见闻录</h3>
-        <span class="muted small-text">最近 ${state.logs.length} 条</span>
-      </div>
-      <div class="log-list">
-        ${state.logs
-          .map(
-            (l) => `
-            <div class="log-entry log-${l.kind}">
-              <span class="log-time">${esc(l.time)}</span>
-              <span class="log-body">${esc(l.text)}</span>
-            </div>
-          `
-          )
-          .join("")}
-      </div>
-    </div>
-  `;
-}
-
-// 战斗弹窗外壳（含稳定 Canvas）与动态部分拆分
+// 战斗弹窗外壳（含稳定大尺寸电影级战场 Canvas）
 export function renderCombatShellHTML() {
   return `
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="武林交锋">
-      <div class="modal-box combat-modal">
+      <div class="modal-box combat-modal scroll-paper">
         <div id="combat-head-root" class="modal-head"></div>
         <div class="combat-stage-wrap">
           <canvas id="combat-stage-canvas" class="combat-canvas" aria-label="实时武侠对决动画"></canvas>
@@ -561,7 +323,7 @@ export function renderCombatDynamicHTML(state, combat) {
         <div class="status-row">${statusTags(p.statuses)}${p.guarding ? '<span class="st-tag st-guard">架招中</span>' : ""}</div>
       </div>
 
-      <div class="vs-divider">对决</div>
+      <div class="vs-divider">交锋</div>
 
       <div class="fighter-card is-enemy">
         <div class="fighter-head">
@@ -643,22 +405,271 @@ export function renderCombatDynamicHTML(state, combat) {
   return { headHtml, bodyHtml };
 }
 
-export function renderModalHTML(state, d, modal) {
+function renderPanelContent(state, d, tab, isDark) {
+  if (tab === "character") {
+    const eqW = state.equipment.weapon ? ITEMS[state.equipment.weapon] : null;
+    const eqA = state.equipment.armor ? ITEMS[state.equipment.armor] : null;
+    const eqAcc = state.equipment.accessory ? ITEMS[state.equipment.accessory] : null;
+    const portrait = getCachedPortrait("player", getPlayerVisual(state), isDark);
+
+    return `
+      <div class="panel-stack">
+        <div class="char-banner">
+          <img class="char-portrait-lg" src="${portrait}" alt="" width="76" height="76" />
+          <div class="char-banner-mid">
+            <h3>${esc(state.name)}</h3>
+            <div class="row-btns mt-xs">
+              <span class="badge badge-sect">${esc(d.sectInfo.name)}</span>
+              <span class="badge badge-realm">${esc(d.realm)}</span>
+              <span class="badge">${esc(d.karmaLabel)}（${state.karma}）</span>
+            </div>
+            <p class="muted small-text mt-xs">${state.age} 岁 · 闯荡第 ${state.days} 日 · 胜 ${state.stats.wins} 场 · 悬赏 ${state.bountyDoneCount} 次</p>
+          </div>
+          <div class="right-align">
+            <div class="muted small-text">综合战力</div>
+            <div class="power-num">${d.power}</div>
+          </div>
+        </div>
+
+        <div class="stat-grid-4">
+          <div class="stat-box"><span>臂力</span><strong>${state.attrs.str}</strong></div>
+          <div class="stat-box"><span>身法</span><strong>${state.attrs.agi}</strong></div>
+          <div class="stat-box"><span>根骨</span><strong>${state.attrs.con}</strong></div>
+          <div class="stat-box"><span>悟性</span><strong>${state.attrs.int}</strong></div>
+        </div>
+
+        <div class="stat-grid-2">
+          <div class="kv-row"><span>外功攻击</span><strong>${d.atk}</strong></div>
+          <div class="kv-row"><span>护体防御</span><strong>${d.def}</strong></div>
+          <div class="kv-row"><span>出手速度</span><strong>${d.speed}</strong></div>
+          <div class="kv-row"><span>轻功闪避</span><strong>${d.dodge}%</strong></div>
+          <div class="kv-row"><span>会心暴击</span><strong>${d.crit}%</strong></div>
+          <div class="kv-row"><span>实战经验</span><strong>${state.exp}</strong></div>
+        </div>
+
+        ${
+          !d.weaponMatched
+            ? `<div class="warn-tip">当前兵器与外功「${esc(d.atkSkill.name)}」（需${WEAPON_TYPE_LABEL[d.reqType]}）不契合，攻击威力降至 72%。</div>`
+            : ""
+        }
+
+        <div>
+          <h4 class="mini-title">当前穿戴</h4>
+          <div class="equip-list">
+            <div class="equip-row">
+              <span class="muted">兵器</span>
+              <span>${eqW ? esc(eqW.name) : "空手"}</span>
+              ${eqW ? `<button type="button" class="btn btn-ghost btn-xs" data-action="unequip" data-slot="weapon">卸下</button>` : ""}
+            </div>
+            <div class="equip-row">
+              <span class="muted">护甲</span>
+              <span>${eqA ? esc(eqA.name) : "未穿戴"}</span>
+              ${eqA ? `<button type="button" class="btn btn-ghost btn-xs" data-action="unequip" data-slot="armor">卸下</button>` : ""}
+            </div>
+            <div class="equip-row">
+              <span class="muted">饰品</span>
+              <span>${eqAcc ? esc(eqAcc.name) : "未佩戴"}</span>
+              ${eqAcc ? `<button type="button" class="btn btn-ghost btn-xs" data-action="unequip" data-slot="accessory">卸下</button>` : ""}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (tab === "skills") {
+    const ownedIds = Object.keys(state.skills).filter((id) => state.skills[id] > 0 && SKILLS[id]);
+    const order = { attack: 1, neigong: 2, qinggong: 3, basic: 4, literacy: 5 };
+    ownedIds.sort((a, b) => (order[SKILLS[a].type] || 9) - (order[SKILLS[b].type] || 9));
+
+    return `
+      <div class="panel-stack">
+        <div class="info-tip">悟性上限基准：<strong>${d.skillCapBase} 级</strong>（提升「读书识字」突破上限）。找师父请教比闭关自修更省潜能。</div>
+        <div class="skill-list">
+          ${ownedIds
+            .map((id) => {
+              const sk = SKILLS[id];
+              const lv = state.skills[id];
+              const cap = getSkillLearnCap(state, id, null);
+              const isEquipped =
+                state.equippedSkills.attack === id ||
+                state.equippedSkills.neigong === id ||
+                state.equippedSkills.qinggong === id;
+              const canEquip = sk.type !== "literacy" && !isEquipped;
+              const selfPot = Math.round(getUpgradeCost(state, id, null).potency * 1.15);
+
+              return `
+                <div class="skill-row ${isEquipped ? "is-equipped" : ""}">
+                  <div class="skill-row-top">
+                    <div>
+                      <strong>${esc(sk.name)}</strong>
+                      ${isEquipped ? `<span class="badge badge-accent">运使中</span>` : ""}
+                    </div>
+                    <span class="skill-lv">Lv.${lv} <span class="muted">/ ${cap}</span></span>
+                  </div>
+                  <p class="muted small-text">${esc(sk.passive || sk.desc)}</p>
+                  <div class="skill-row-actions">
+                    ${canEquip ? `<button type="button" class="btn btn-soft btn-xs" data-action="equip-skill" data-skill="${id}">装配</button>` : ""}
+                    ${
+                      sk.type !== "literacy"
+                        ? `<button type="button" class="btn btn-ghost btn-xs" data-action="self-practice" data-skill="${id}" ${
+                            lv >= cap || state.potency < selfPot ? "disabled" : ""
+                          }>自修 (${selfPot}潜)</button>`
+                        : `<span class="muted small-text">往青云学堂请教</span>`
+                    }
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  if (tab === "bag") {
+    const entries = Object.entries(state.inventory).filter(([id, qty]) => qty > 0 && ITEMS[id]);
+    if (!entries.length) return `<p class="muted">行囊空空如也，可前往铁铺、药堂或客栈采买。</p>`;
+    return `
+      <div class="panel-stack">
+        ${entries
+          .map(([id, qty]) => {
+            const it = ITEMS[id];
+            const useLabel =
+              it.type === "weapon" || it.type === "armor" || it.type === "accessory"
+                ? "装备"
+                : it.type === "manual"
+                ? "研读"
+                : it.type === "consumable"
+                ? "使用"
+                : null;
+            const sellRefund = it.price > 0 && it.type !== "quest" ? Math.max(1, Math.floor(it.price * 0.55)) : 0;
+
+            return `
+              <div class="item-row">
+                <div class="item-row-top">
+                  <strong>${esc(it.name)} <span class="muted">×${qty}</span></strong>
+                  <div class="item-btns">
+                    ${useLabel ? `<button type="button" class="btn btn-soft btn-xs" data-action="use-item" data-item="${id}">${useLabel}</button>` : ""}
+                    ${sellRefund ? `<button type="button" class="btn btn-ghost btn-xs" data-action="sell-item" data-item="${id}">典当 ${sellRefund}两</button>` : ""}
+                  </div>
+                </div>
+                <p class="muted small-text">${esc(it.desc)}</p>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  if (tab === "log") {
+    return `
+      <div class="log-modal-list">
+        ${state.logs
+          .map(
+            (l) => `
+          <div class="log-entry log-${l.kind}">
+            <span class="log-time">${esc(l.time)}</span>
+            <span class="log-body">${esc(l.text)}</span>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
+  // quests
+  const stepObj = MAIN_QUEST_STEPS[Math.min(state.mainStep, MAIN_QUEST_STEPS.length - 1)];
+  const b = state.activeBounty;
+  const achUnlocked = Object.keys(state.achievements).length;
+  return `
+    <div class="panel-stack">
+      <div class="quest-box">
+        <div class="quest-box-head">
+          <span class="badge badge-accent">主线 · 玄冥暗潮</span>
+          <span class="muted small-text">进度 ${Math.min(state.mainStep, 6)} / 6</span>
+        </div>
+        <h4>${esc(stepObj.title)}</h4>
+        <p>${esc(stepObj.goal)}</p>
+        <p class="muted small-text">指引：${esc(stepObj.hint)}</p>
+      </div>
+
+      <div class="quest-box">
+        <div class="quest-box-head">
+          <span class="badge">当前悬赏</span>
+          <span class="muted small-text">已完成 ${state.bountyDoneCount} 次</span>
+        </div>
+        ${
+          b
+            ? `<h4>${esc(b.name)}</h4>
+               <p>${esc(b.desc)}</p>
+               <p class="muted small-text">酬劳：银两 +${b.rewardSilver}，潜能 +${b.rewardPotency}${b.type === "kill" ? ` · 进度 ${b.progress || 0}/${b.needCount}` : ""}</p>
+               <div class="mt-xs"><button type="button" class="btn btn-ghost btn-xs" data-action="abandon-bounty">放弃委托</button></div>`
+            : `<p class="muted small-text">暂无进行中的悬赏。可前往平安镇「镇公所」查看悬赏榜。</p>`
+        }
+      </div>
+
+      <div>
+        <h4 class="mini-title">江湖成就碑（${achUnlocked} / ${ACHIEVEMENTS.length}）</h4>
+        <div class="ach-grid">
+          ${ACHIEVEMENTS.map((a) => {
+            const done = Boolean(state.achievements[a.id]);
+            return `
+              <div class="ach-item ${done ? "is-done" : ""}">
+                <strong>${done ? "◆" : "◇"} ${esc(a.name)}</strong>
+                <span class="muted small-text">${esc(a.desc)}</span>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+
+      ${state.flags.boss_defeated ? `<button type="button" class="btn btn-accent btn-sm" data-action="open-modal" data-modal="ending">重温江湖结局</button>` : ""}
+    </div>
+  `;
+}
+
+export function renderModalHTML(state, d, modal, isDark) {
   if (!modal) return "";
   let title = "";
   let body = "";
+  let extraCls = "";
 
-  if (modal.type === "npc") {
+  if (modal.type === "panel") {
+    const tab = modal.tab || "character";
+    title = "江湖卷轴";
+    extraCls = "drawer-modal";
+    body = `
+      <nav class="tab-bar scroll-tabs" role="tablist">
+        <button type="button" class="tab-btn ${tab === "character" ? "is-active" : ""}" data-action="open-panel" data-panel="character">人物</button>
+        <button type="button" class="tab-btn ${tab === "skills" ? "is-active" : ""}" data-action="open-panel" data-panel="skills">武学</button>
+        <button type="button" class="tab-btn ${tab === "bag" ? "is-active" : ""}" data-action="open-panel" data-panel="bag">行囊</button>
+        <button type="button" class="tab-btn ${tab === "quests" ? "is-active" : ""}" data-action="open-panel" data-panel="quests">江湖</button>
+        <button type="button" class="tab-btn ${tab === "log" ? "is-active" : ""}" data-action="open-panel" data-panel="log">见闻</button>
+      </nav>
+      <div class="mt-sm">${renderPanelContent(state, d, tab, isDark)}</div>
+    `;
+  } else if (modal.type === "npc") {
     const npc = NPCS[modal.npcId];
     if (!npc) return "";
+    const portrait = getCachedPortrait(npc.id, getNpcVisual(npc.id), isDark);
     title = `${npc.name} · ${npc.title}`;
     body = `
-      <p class="event-story">${esc(npc.desc)}</p>
+      <div class="npc-dialog-head">
+        <img class="npc-portrait-lg" src="${portrait}" alt="${esc(npc.name)}" width="74" height="74" />
+        <div>
+          <p class="muted small-text">${esc(npc.desc)}</p>
+          ${npc.combat ? `<span class="badge mt-xs">参考气血 ${npc.combat.hp}</span>` : ""}
+        </div>
+      </div>
       <div class="npc-quote">「${esc(modal.reply || npc.greeting)}」</div>
       <div class="npc-modal-actions">${renderNpcButtonsHTML(state, modal.npcId)}</div>
     `;
   } else if (modal.type === "minimap") {
     title = "九州舆图 · 轻功快传";
+    extraCls = "minimap-modal";
     body = renderMapHTML(state);
   } else if (modal.type === "shop") {
     const npc = NPCS[modal.npcId];
@@ -876,7 +887,7 @@ export function renderModalHTML(state, d, modal) {
 
   return `
     <div class="modal-backdrop" data-action="backdrop-close" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-      <div class="modal-box ${modal.type === "minimap" ? "minimap-modal" : ""}">
+      <div class="modal-box scroll-paper ${extraCls}">
         <div class="modal-head">
           <h3>${esc(title)}</h3>
           ${modal.type !== "event" ? `<button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">关闭</button>` : ""}
@@ -891,30 +902,50 @@ export function renderTitleScreenHTML(uiState) {
   const { draft, hasAutoSave, isDark, toast } = uiState;
   const origin = ORIGINS.find((o) => o.id === draft.originId) || ORIGINS[0];
   const slots = listSlots().filter((s) => s.meta);
+  const previewStyle = {
+    robe: origin.id === "scholar" ? "#3b5968" : origin.id === "hunter" ? "#355e49" : origin.id === "smith" ? "#57433c" : "#2f5749",
+    robeDark: "#1d2e26",
+    inner: "#f2ede0",
+    sash: "#a83d33",
+    hair: "#1b1f1d",
+    hat: origin.id === "scholar" ? "scholar" : origin.id === "hunter" ? "straw" : "band",
+    prop: origin.id === "scholar" ? "fan" : origin.id === "hunter" ? "hidden" : origin.id === "smith" ? "blade" : "sword",
+  };
+  const previewPortrait = getCachedPortrait(`draft-${origin.id}`, previewStyle, isDark);
 
   return `
     <div class="title-page">
+      <div class="title-ink-bg" aria-hidden="true"></div>
       <header class="title-topbar">
         <a class="back-hub" href="../">← Play Hub</a>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-theme" aria-pressed="${isDark ? "true" : "false"}">${isDark ? "浅色模式" : "深色模式"}</button>
+        <div class="row-btns">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-theme">${isDark ? "宣纸浅色" : "墨玉深色"}</button>
+        </div>
       </header>
 
       <main class="title-main">
         <section class="title-hero">
           <div class="seal-mark" aria-hidden="true">墨</div>
           <h1>墨韵江湖</h1>
-          <p class="title-sub">致敬经典《英雄坛说》的 2D 水墨开放世界武侠 RPG。在平安镇与九州山河自由漫步，寻访名宿拜师学艺、打坐练武、刀光剑影论剑华岳。</p>
+          <p class="title-sub">全屏 2D 水墨开放世界武侠 RPG · 漫步平安镇与九州山河，寻访名宿拜师学艺、实时招式对决，重温经典武侠梦。</p>
           ${
             hasAutoSave
               ? `<div class="continue-row">
-                  <button type="button" class="btn btn-accent btn-lg" data-action="continue-auto">继续上次江湖之旅 →</button>
+                  <button type="button" class="btn btn-accent btn-lg" data-action="continue-auto">续前缘 · 重返江湖 →</button>
                 </div>`
               : ""
           }
         </section>
 
-        <section class="card create-card">
-          <h2>初入江湖 · 创立侠客</h2>
+        <section class="card scroll-paper create-card">
+          <div class="create-top">
+            <img class="draft-portrait" src="${previewPortrait}" alt="侠客形象预览" width="76" height="76" />
+            <div>
+              <h2>初入江湖 · 创立侠客</h2>
+              <p class="muted small-text">踏入平安镇后可用鼠标点击、WASD / 方向键自由漫步，与古镇百态人物互动。</p>
+            </div>
+          </div>
+
           <div class="form-row">
             <label for="hero-name-input">侠客名讳</label>
             <div class="name-input-wrap">
@@ -951,13 +982,13 @@ export function renderTitleScreenHTML(uiState) {
           </div>
 
           <div class="create-foot">
-            <button type="button" class="btn btn-accent btn-lg" data-action="start-new">踏入平安镇</button>
+            <button type="button" class="btn btn-accent btn-lg" data-action="start-new">踏入平安镇 →</button>
           </div>
         </section>
 
         ${
           slots.length
-            ? `<section class="card saved-slots-preview">
+            ? `<section class="card scroll-paper saved-slots-preview">
                 <h3>读取本地存档槽</h3>
                 <div class="modal-list">
                   ${slots
